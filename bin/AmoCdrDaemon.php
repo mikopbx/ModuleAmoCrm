@@ -440,7 +440,7 @@ class AmoCdrDaemon extends WorkerBase
             }else{
                 // Это точно не пропущенный вызов.
                 $this->cdrRows[$id]['answered'] |= true;
-                $link = "https://$this->extHostname/pbxcore/api/amo-crm/playback?view={$row['recordingfile']}";
+                $link = $this->buildPlaybackLink((string)$row['recordingfile']);
                 $call_status = 4;
                 $this->setAnswerData($id, $row['answer'], $amoUserId);
             }
@@ -1118,11 +1118,16 @@ class AmoCdrDaemon extends WorkerBase
                     }
                 }
             }
-            $link = "https://$this->extHostname/pbxcore/api/amo-crm/playback?view=$fileName";
+            $link = $this->buildPlaybackLink($fileName);
         }
         return $link;
     }
 
+    private function buildPlaybackLink(string $fileName): string
+    {
+        return "https://$this->extHostname/pbxcore/api/amo-crm/playback?view_encoding=percent&view="
+            . rawurlencode($fileName);
+    }
 
     /**
      * Склейка файлов через sox (mp3 и другие форматы, поддерживаемые sox).

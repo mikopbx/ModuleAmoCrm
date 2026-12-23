@@ -288,30 +288,54 @@ class AmoCrmConf extends ConfigClass
     public function createNginxLocations(): string
     {
         $this->makeAuthFiles();
-        return "location /pbxcore/api/amo-crm/playback {".PHP_EOL.
-            "    root /storage/usbdisk1/mikopbx/astspool/monitor;".PHP_EOL.
-            '    set_by_lua $token_exists \''.PHP_EOL.
-            '        return "ok";'.PHP_EOL.
-            "    ';".PHP_EOL.
-            "    set_by_lua \$result_url '".PHP_EOL.
-            '        local view = ngx.var.arg_view or ""'.PHP_EOL.
-            '        if view:find("%.%.") or view:find("//") then'.PHP_EOL.
-            '            return "/404"'.PHP_EOL.
-            '        end'.PHP_EOL.
-            '        local allowed = {".mp3", ".wav", ".webm", ".ogg"}'.PHP_EOL.
-            '        local ext = view:lower():match("(%.[a-z0-9]+)$") or ""'.PHP_EOL.
-            '        local ok = false'.PHP_EOL.
-            '        for _, v in ipairs(allowed) do'.PHP_EOL.
-            '            if ext == v then ok = true; break end'.PHP_EOL.
-            '        end'.PHP_EOL.
-            '        if not ok then return "/404" end'.PHP_EOL.
-            '        local url = "/pbxcore/api/amo-crm/v2/playback"..view;'.PHP_EOL.
-            '        return string.gsub(url,ngx.var.document_root,"");'.PHP_EOL.
-            "    ';".PHP_EOL.
-            '    try_files "${result_url}" "${result_url}";'.PHP_EOL.
+        $playback = <<<'NGINX'
+    set_by_lua $amo_recording_uri '
+        local prefix = "/storage/usbdisk1/mikopbx/astspool/monitor/"
+        local path = ngx.var.arg_view
+        -- В старых ссылках view содержит буквальный путь, включая + и %.
+        -- Декодируем только ссылки, явно использующие новый формат.
+        if path and ngx.var.arg_view_encoding == "percent" then
+            path = ngx.unescape_uri(path)
+        end
+        if not path or path:sub(1, #prefix) ~= prefix then
+            return "BLOCKED"
+        end
+
+        -- Удаляем только начальный префикс, затем проверяем суффикс для внутреннего URI.
+        local relative = path:sub(#prefix + 1)
+        local bounded = "/" .. relative .. "/"
+        if relative:find("[%c?#\\\\]") or bounded:find("//", 1, true)
+            or bounded:find("/./", 1, true) or bounded:find("/../", 1, true) then
+            return "BLOCKED"
+        end
+
+        local audio = {mp3 = true, wav = true, webm = true, ogg = true}
+        local extension = relative:lower():match("%.([a-z0-9]+)$")
+        local wideband = ngx.var.uri == "/pbxcore/api/amo-crm/v2/media"
+            and (extension == "wav16" or extension == "wav48")
+        if not wideband and not audio[extension] then
+            return "BLOCKED"
+        end
+
+        -- Nginx декодирует внутренний URI; сохраняем буквальные % в имени файла.
+        return "/pbxcore/api/amo-crm/v2/playback/" .. relative:gsub("%%", "%%25")
+    ';
+    if ($amo_recording_uri = "BLOCKED") {
+        return 404;
+    }
+    content_by_lua 'return ngx.exec(ngx.var.amo_recording_uri)';
+NGINX;
+
+        return 'location = /pbxcore/api/amo-crm/playback/ {'.PHP_EOL.
+            '    rewrite ^ /pbxcore/api/amo-crm/playback last;'.PHP_EOL.
             '}'.PHP_EOL.PHP_EOL.
-            "location /pbxcore/api/amo-crm/v2/media {".PHP_EOL.
-            "    root /storage/usbdisk1/mikopbx/astspool/monitor;".PHP_EOL.
+            'location = /pbxcore/api/amo-crm/v2/media/ {'.PHP_EOL.
+            '    rewrite ^ /pbxcore/api/amo-crm/v2/media last;'.PHP_EOL.
+            '}'.PHP_EOL.PHP_EOL.
+            'location = /pbxcore/api/amo-crm/playback {'.PHP_EOL.
+            $playback.PHP_EOL.
+            '}'.PHP_EOL.PHP_EOL.
+            'location = /pbxcore/api/amo-crm/v2/media {'.PHP_EOL.
             '    set_by_lua $token_exists \''.PHP_EOL.
             '        local token = tostring(ngx.var.arg_token or "")'.PHP_EOL.
             '        if token == "" or token:find("%.%.") or token:find("/") then'.PHP_EOL.
@@ -329,22 +353,12 @@ class AmoCrmConf extends ConfigClass
             '    if ( $token_exists != \'ok\' ) {'.PHP_EOL.
             '        rewrite ^ /pbxcore/api/nchan/auth last;'.PHP_EOL.
             '    }'.PHP_EOL.
-            "    set_by_lua \$result_url '".PHP_EOL.
-            '        local view = ngx.var.arg_view or ""'.PHP_EOL.
-            '        if view:find("%.%.") or view:find("//") then'.PHP_EOL.
-            '            return "/404"'.PHP_EOL.
-            '        end'.PHP_EOL.
-            '        local url = "/pbxcore/api/amo-crm/v2/playback"..view;'.PHP_EOL.
-            '        return string.gsub(url,ngx.var.document_root,"");'.PHP_EOL.
-            "    ';".PHP_EOL.
-            '    try_files "${result_url}" "${result_url}";'.PHP_EOL.
+            $playback.PHP_EOL.
             '}'.PHP_EOL.PHP_EOL.
-            'location /pbxcore/api/amo-crm/v2/playback {'.PHP_EOL.
-            "    if ( \$token_exists != 'ok' ) {".PHP_EOL.
-            '        rewrite ^ /pbxcore/api/nchan/auth last;'.PHP_EOL.
-            '    }'.PHP_EOL.
-            '    alias /storage/usbdisk1/mikopbx/astspool/monitor;'.PHP_EOL.
-            '    add_header X-debug-message "test" always;'.PHP_EOL.
+            'location ^~ /pbxcore/api/amo-crm/v2/playback/ {'.PHP_EOL.
+            '    internal;'.PHP_EOL.
+            '    alias /storage/usbdisk1/mikopbx/astspool/monitor/;'.PHP_EOL.
+            '    disable_symlinks on from=/storage/usbdisk1/mikopbx;'.PHP_EOL.
             '}'.PHP_EOL.PHP_EOL.
             "location ^~ /webrtc-phone/ {".PHP_EOL."\t".
                 "root {$this->moduleDir}/sites/;".PHP_EOL."\t".
